@@ -24,8 +24,14 @@ public class GatewayToolExecutor implements ToolExecutor {
             "send_notification"
     );
 
+    /** Where one MCP tool the model sees lives in Vortox: the server's name and the tool's own name. */
+    public record McpRoute(String server, String tool) {}
+
     private final VortoxGateway gateway;
     private final ToolExecutor delegate;
+    private final String tenantCode;
+    /** MCP tool name the model sees → its server and tool in Vortox. Never split from the name. */
+    private final Map<String, McpRoute> mcpRoutes;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
@@ -34,8 +40,22 @@ public class GatewayToolExecutor implements ToolExecutor {
      *                 skill execution is needed (gateway-only mode)
      */
     public GatewayToolExecutor(VortoxGateway gateway, ToolExecutor delegate) {
+        this(gateway, delegate, null, Map.of());
+    }
+
+    /**
+     * As above, also routing the linked agent's MCP tools to Vortox, which calls them with the
+     * server's own credentials (Vortox spec sidecarMcp).
+     *
+     * @param tenantCode the run's tenant, sent with every MCP call so Vortox resolves the same agent
+     * @param mcpRoutes  tool names offered to the model → server and tool; empty for none
+     */
+    public GatewayToolExecutor(VortoxGateway gateway, ToolExecutor delegate, String tenantCode,
+                               Map<String, McpRoute> mcpRoutes) {
         this.gateway = gateway;
         this.delegate = delegate;
+        this.tenantCode = tenantCode;
+        this.mcpRoutes = mcpRoutes != null ? Map.copyOf(mcpRoutes) : Map.of();
     }
 
     @Override
@@ -43,6 +63,11 @@ public class GatewayToolExecutor implements ToolExecutor {
         if (GATEWAY_TOOLS.contains(toolName)) {
             log.debug("Routing tool '{}' to Vortox gateway", toolName);
             return executeGatewayTool(toolName, params, runId);
+        }
+        McpRoute route = mcpRoutes.get(toolName);
+        if (route != null) {
+            log.debug("Routing MCP tool '{}' to Vortox ({} / {})", toolName, route.server(), route.tool());
+            return gateway.callMcpTool(route.server(), route.tool(), params, tenantCode);
         }
         if (delegate != null) {
             return delegate.execute(toolName, params, runId);

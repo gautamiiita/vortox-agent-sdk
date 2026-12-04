@@ -147,6 +147,15 @@ public class AgentService {
     @Autowired(required = false)
     private AnthropicKeyRefreshService anthropicKeyRefreshService;
 
+    /** The linked agent's MCP tools, per tenant — built from {@link #vortoxGateway} when there is one. */
+    @Nullable
+    private McpToolCatalog mcpToolCatalog;
+
+    /** For tests: the catalog a run reads its MCP tools from. */
+    void setMcpToolCatalog(McpToolCatalog catalog) {
+        this.mcpToolCatalog = catalog;
+    }
+
     /**
      * Gates the host application supplies for tools it builds in code, consulted after what the
      * run's skills declare themselves (see {@link ToolApprovalGate}).
@@ -163,6 +172,7 @@ public class AgentService {
     @jakarta.annotation.PostConstruct
     void initApprovals() {
         pendingApprovals = new PendingApprovals(approvalTtlMinutes * 60 * 1000L);
+        if (vortoxGateway != null && mcpToolCatalog == null) mcpToolCatalog = new McpToolCatalog(vortoxGateway);
     }
 
     public AgentService(SkillRegistry skillRegistry, ScriptToolExecutor scriptToolExecutor) {
@@ -323,23 +333,35 @@ public class AgentService {
         }
 
         List<SkillDefinition> activeSkills = skillRegistry.subsetFor(tenantCode, skillNames);
-        List<java.util.Map<String, Object>> toolDefs = activeSkills.stream()
+        List<java.util.Map<String, Object>> toolDefs = new java.util.ArrayList<>(activeSkills.stream()
                 .map(SkillDefinition::toToolDefinition)
-                .toList();
+                .toList());
+
+        // The linked agent's MCP servers, as Vortox lists them (Vortox spec sidecarMcp). Only for a run
+        // linked to an agent: Vortox would answer an unlinked one with nothing anyway. A skill keeps its
+        // name over an MCP tool of the same name.
+        McpToolCatalog.Tools mcp = McpToolCatalog.Tools.NONE;
+        boolean linked = agentConfig != null && agentConfig.get("agentId") != null;
+        if (linked && mcpToolCatalog != null) {
+            mcp = mcpToolCatalog.forTenant(emptyToNull(tenantCode),
+                    toolDefs.stream().map(d -> String.valueOf(d.get("name"))).toList());
+            toolDefs.addAll(mcp.definitions());
+        }
 
         // The executor is bound to this run's tenant, so nothing downstream — including ReactLoop —
         // can name a different one: ToolExecutor.execute has no tenant parameter. The gateway
-        // executor wraps it, routing propose_new_skill / send_notification to the Vortox control
-        // plane and delegating skill tools to the tenant-bound executor locally.
+        // executor wraps it, routing propose_new_skill / send_notification and the MCP tools to the
+        // Vortox control plane and delegating skill tools to the tenant-bound executor locally.
         ToolExecutor tenantBound = scriptToolExecutor.forTenant(emptyToNull(tenantCode));
         ToolExecutor activeExecutor = vortoxGateway != null
-                ? new GatewayToolExecutor(vortoxGateway, tenantBound)
+                ? new GatewayToolExecutor(vortoxGateway, tenantBound, emptyToNull(tenantCode), mcp.routes())
                 : tenantBound;
 
-        log.info("Agent run {} — tenant={} surface={} task='{}' model={} provider={} skills={} gateway={}",
+        log.info("Agent run {} — tenant={} surface={} task='{}' model={} provider={} skills={} mcpTools={} gateway={}",
                 runId, tenantCode, firstNonBlank(request.surface(), "-"),
                 truncate(request.task(), 80), model, llmProvider,
                 activeSkills.stream().map(SkillDefinition::name).toList(),
+                mcp.routes().keySet(),
                 vortoxGateway != null ? "enabled" : "disabled");
 
         // The linked agent rather than the literal "sidecar-agent" this always reported, so runs in

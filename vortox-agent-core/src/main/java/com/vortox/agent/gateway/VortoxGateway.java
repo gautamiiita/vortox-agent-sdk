@@ -245,6 +245,48 @@ public class VortoxGateway {
         }
     }
 
+    // ── MCP (the linked agent's servers, called through Vortox) ──────────────
+
+    /** An MCP call can run a search or a report on the far side; longer than an ordinary gateway call. */
+    private static final int MCP_CALL_TIMEOUT_SECONDS = 120;
+
+    /**
+     * The MCP tools of the agent this deployment (and tenant) is linked to in Vortox: each entry has
+     * {@code name}, {@code server}, {@code tool}, {@code description} and {@code input_schema}. No
+     * credentials: calls go back through {@link #callMcpTool}. Empty when Vortox cannot be reached or
+     * the agent has no servers — a run then simply has no MCP tools.
+     */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> fetchMcpTools(String tenantCode) {
+        try {
+            return objectMapper.readValue(get("/api/sdk/v1/mcp/tools", tenantCode), List.class);
+        } catch (Exception e) {
+            log.warn("Could not fetch MCP tools from Vortox (tenant={}): {}", tenantCode, e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * Calls one MCP tool through Vortox, which connects with the server's own credentials. Returns the
+     * JSON Vortox answers: {@code {"result": "..."}} or {@code {"error": "..."}}, both meant for the model.
+     */
+    public String callMcpTool(String server, String tool, Map<String, Object> arguments, String tenantCode) {
+        try {
+            Map<String, Object> body = new HashMap<>();
+            body.put("server", server);
+            body.put("tool", tool);
+            body.put("arguments", arguments != null ? arguments : Map.of());
+            return post("/api/sdk/v1/mcp/call", body, tenantCode, MCP_CALL_TIMEOUT_SECONDS);
+        } catch (Exception e) {
+            log.warn("MCP call {}/{} through Vortox failed (tenant={}): {}", server, tool, tenantCode, e.getMessage());
+            try {
+                return objectMapper.writeValueAsString(Map.of("error", "MCP call failed: " + e.getMessage()));
+            } catch (Exception ignored) {
+                return "{\"error\":\"MCP call failed\"}";
+            }
+        }
+    }
+
     // ── Approvals ─────────────────────────────────────────────────────────────
 
     public String createApproval(String agentId, String runId, String question, String context) {
@@ -320,6 +362,10 @@ public class VortoxGateway {
     }
 
     private String post(String path, Object body, String tenantCode) throws Exception {
+        return post(path, body, tenantCode, REQUEST_TIMEOUT_SECONDS);
+    }
+
+    private String post(String path, Object body, String tenantCode, int timeoutSeconds) throws Exception {
         String json = objectMapper.writeValueAsString(body);
         HttpRequest req = withTenant(HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + path))
@@ -327,7 +373,7 @@ public class VortoxGateway {
                 .header("X-Vortox-Api-Key", apiKey)
                 .header("X-Sdk-Instance-Id", instanceId), tenantCode)
                 .POST(HttpRequest.BodyPublishers.ofString(json))
-                .timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS))
+                .timeout(Duration.ofSeconds(timeoutSeconds))
                 .build();
         HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() >= 400) {

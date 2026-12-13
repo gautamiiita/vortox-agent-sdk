@@ -356,6 +356,41 @@ public final class AnthropicClient implements LlmClient {
         return parseResponse(res.body());
     }
 
+    /**
+     * One request with a body the caller builds, answered as the raw response JSON — for a side call
+     * whose reply carries blocks {@link #parseResponse} does not keep, such as the results of the
+     * server-side {@code web_search} and {@code web_fetch} tools. Same endpoint, headers and retries
+     * as {@link #send}; no thinking replay, effort or cache handling.
+     *
+     * @throws IllegalStateException with the API's error when the request fails
+     */
+    public com.fasterxml.jackson.databind.JsonNode sendRaw(Map<String, Object> body, String apiKey, int timeoutSeconds) {
+        if (blank(apiKey)) throw new IllegalStateException("API key not configured");
+        try {
+            String json = objectMapper.writeValueAsString(body);
+            final String[] raw = new String[1];
+            ClaudeResponse r = retry(() -> {
+                HttpResponse<String> res = HTTP.send(
+                        HttpRequest.newBuilder()
+                                .uri(URI.create(apiUrl))
+                                .timeout(Duration.ofSeconds(timeoutSeconds))
+                                .POST(HttpRequest.BodyPublishers.ofString(json))
+                                .headers(headers(apiKey, false, null))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+                if (res.statusCode() != 200) return ClaudeResponse.error(extractApiError(res.body(), res.statusCode()));
+                raw[0] = res.body();
+                return new ClaudeResponse();
+            });
+            if (r.hasError()) throw new IllegalStateException(r.getError());
+            return objectMapper.readTree(raw[0]);
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Exception: " + describe(e), e);
+        }
+    }
+
     /** Marks the end of a streamed body in {@link #callApiStreamed}'s queue. */
     private static final Object END_OF_BODY = new Object();
 

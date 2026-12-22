@@ -161,12 +161,34 @@ public class VortoxGateway {
     /** The tenant must match the one the run was created under, or Vortox refuses the update. */
     public void updateRun(String runId, String status, String result, int inputTokens, int outputTokens,
                           String tenantCode) {
+        updateRun(runId, status, result, new RunUsage(inputTokens, outputTokens, 0, 0, 0), tenantCode);
+    }
+
+    /**
+     * What one stretch of a run used. {@code inputTokens} is only the input the model read fresh; on
+     * Anthropic most of a run's input is cache writes and cache reads, so a report without them showed
+     * a JIRA lookup as 4 input tokens and was priced at a fraction of its cost (found 2026-12-22).
+     *
+     * @param cacheWrite1hTokens the part of {@code cacheWriteTokens} written to one-hour entries, which
+     *                           cost more than five-minute ones
+     */
+    public record RunUsage(long inputTokens, long outputTokens, long cacheWriteTokens,
+                           long cacheWrite1hTokens, long cacheReadTokens) {}
+
+    /**
+     * Reports a run's status and what this stretch of it used. Vortox adds the usage to the run, so a
+     * run that waits for an approval and is resumed reports each stretch once.
+     */
+    public void updateRun(String runId, String status, String result, RunUsage usage, String tenantCode) {
         try {
             Map<String, Object> body = new HashMap<>();
             body.put("status", status);
             if (result != null) body.put("result", result);
-            body.put("inputTokens", inputTokens);
-            body.put("outputTokens", outputTokens);
+            body.put("inputTokens", usage.inputTokens());
+            body.put("outputTokens", usage.outputTokens());
+            body.put("cacheCreationTokens", usage.cacheWriteTokens());
+            body.put("cacheCreation1hTokens", usage.cacheWrite1hTokens());
+            body.put("cacheReadTokens", usage.cacheReadTokens());
             put("/api/sdk/v1/runs/" + runId, body, tenantCode);
         } catch (Exception e) {
             // Same reasoning as createRun: a run left at RUNNING with no token counts is a silent

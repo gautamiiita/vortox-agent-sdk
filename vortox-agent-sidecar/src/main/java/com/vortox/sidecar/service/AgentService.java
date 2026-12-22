@@ -193,9 +193,9 @@ public class AgentService {
     public AgentRunResponse run(AgentRunRequest request, String runId, ActivityListener listener) {
         Prepared p = prepare(request, runId, listener, true);
         if (p.refusal() != null) return p.refusal();
-        AgentResult result = new ReactLoop(p.config())
-                .run(request.task(), runId, null, null, request.task());
-        return finish(p, request, runId, result);
+        ReactLoop loop = new ReactLoop(p.config());
+        AgentResult result = loop.run(request.task(), runId, null, null, request.task());
+        return finish(p, request, runId, result, loop.cacheWrite1hTokens());
     }
 
     /**
@@ -223,9 +223,10 @@ public class AgentService {
         if (p.refusal() != null) return p.refusal();
         log.info("Agent run {} — resuming after the person {} the held call", runId,
                 approved ? "approved" : "rejected");
-        AgentResult result = new ReactLoop(p.config()).resumeDecided(runId, pending.snapshot(),
+        ReactLoop loop = new ReactLoop(p.config());
+        AgentResult result = loop.resumeDecided(runId, pending.snapshot(),
                 pending.assistantContent(), pending.toolUseId(), approved, note, request.task());
-        return finish(p, request, runId, result);
+        return finish(p, request, runId, result, loop.cacheWrite1hTokens());
     }
 
     /** The waiting runs — package-private for tests. */
@@ -413,7 +414,8 @@ public class AgentService {
     }
 
     /** Records the outcome and shapes the response; a run waiting for a person is kept to resume. */
-    private AgentRunResponse finish(Prepared p, AgentRunRequest request, String runId, AgentResult result) {
+    private AgentRunResponse finish(Prepared p, AgentRunRequest request, String runId, AgentResult result,
+                                    long cacheWrite1hTokens) {
         String tenantCode = p.tenantCode();
         if (result.needsApproval()) {
             pendingApprovals.put(runId, new PendingApprovals.Pending(withApiKey(request, null),
@@ -423,9 +425,10 @@ public class AgentService {
         }
 
         if (vortoxGateway != null) {
-            vortoxGateway.updateRun(runId, result.status().name(),
-                    replyOf(result),
-                    result.inputTokens(), result.outputTokens(), emptyToNull(tenantCode));
+            vortoxGateway.updateRun(runId, result.status().name(), replyOf(result),
+                    new VortoxGateway.RunUsage(result.inputTokens(), result.outputTokens(),
+                            result.cacheCreationTokens(), cacheWrite1hTokens, result.cacheReadTokens()),
+                    emptyToNull(tenantCode));
         }
 
         List<AgentRunResponse.ToolCallDto> calls = result.toolCalls().stream()

@@ -198,6 +198,26 @@ public class VortoxGateway {
         }
     }
 
+    /**
+     * Sends one report about a run and answers Vortox's HTTP status, for a caller that sends it again
+     * until it arrives. {@code path} is below {@code /api/sdk/v1/runs}, or empty to record a new run.
+     *
+     * @throws java.io.IOException when there was no answer; the report may still have arrived
+     */
+    public int sendRunReport(String path, Map<String, Object> body, String tenantCode)
+            throws java.io.IOException, InterruptedException {
+        HttpRequest.BodyPublisher json = HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body));
+        HttpRequest.Builder req = withTenant(HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/api/sdk/v1/runs" + path))
+                .header("Content-Type", "application/json")
+                .header("X-Vortox-Api-Key", apiKey)
+                .header("X-Sdk-Instance-Id", instanceId)
+                .header("X-Vortox-Run-Report", "true")
+                .timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS)), tenantCode);
+        return httpClient.send((path.isEmpty() ? req.POST(json) : req.PUT(json)).build(),
+                HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
     // ── Notifications ─────────────────────────────────────────────────────────
 
     public String sendNotification(String channel, String target, String subject, String message) {

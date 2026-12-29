@@ -147,6 +147,11 @@ public class AgentService {
     @Autowired(required = false)
     private AnthropicKeyRefreshService anthropicKeyRefreshService;
 
+    /** Optional: present only when vortox.backend.url is configured. Tells Vortox what each run used. */
+    @Nullable
+    @Autowired(required = false)
+    private RunReportService runReports;
+
     /** The linked agent's MCP tools, per tenant — built from {@link #vortoxGateway} when there is one. */
     @Nullable
     private McpToolCatalog mcpToolCatalog;
@@ -194,7 +199,7 @@ public class AgentService {
         Prepared p = prepare(request, runId, listener, true);
         if (p.refusal() != null) return p.refusal();
         ReactLoop loop = new ReactLoop(p.config());
-        AgentResult result = loop.run(request.task(), runId, null, null, request.task());
+        AgentResult result = tracked(p, runId, () -> loop.run(request.task(), runId, null, null, request.task()));
         return finish(p, request, runId, result, loop.cacheWrite1hTokens());
     }
 
@@ -224,9 +229,19 @@ public class AgentService {
         log.info("Agent run {} — resuming after the person {} the held call", runId,
                 approved ? "approved" : "rejected");
         ReactLoop loop = new ReactLoop(p.config());
-        AgentResult result = loop.resumeDecided(runId, pending.snapshot(),
-                pending.assistantContent(), pending.toolUseId(), approved, note, request.task());
+        AgentResult result = tracked(p, runId, () -> loop.resumeDecided(runId, pending.snapshot(),
+                pending.assistantContent(), pending.toolUseId(), approved, note, request.task()));
         return finish(p, request, runId, result, loop.cacheWrite1hTokens());
+    }
+
+    /** Runs the loop; if it throws, what it used until then is still reported before the error goes on. */
+    private AgentResult tracked(Prepared p, String runId, java.util.function.Supplier<AgentResult> loop) {
+        try {
+            return loop.get();
+        } catch (RuntimeException | Error e) {
+            if (runReports != null) runReports.failed(runId, "Internal error: " + e.getMessage(), emptyToNull(p.tenantCode()));
+            throw e;
+        }
     }
 
     /** The waiting runs — package-private for tests. */
@@ -371,8 +386,8 @@ public class AgentService {
         String reportedAgentId = agentConfig != null && agentConfig.get("agentId") instanceof String a
                 ? a : "sidecar-agent";
 
-        if (announce && vortoxGateway != null) {
-            vortoxGateway.createRun(runId, reportedAgentId, truncate(request.task(), 500), model,
+        if (announce && runReports != null) {
+            runReports.started(runId, reportedAgentId, truncate(request.task(), 500), model,
                     emptyToNull(tenantCode));
         }
 
@@ -388,7 +403,8 @@ public class AgentService {
                 // Vortox included), then the host's own gates for tools it builds in code.
                 .toolGate(ToolApprovalGate.of(activeSkills, hostGates))
                 .enableExecuteCommand(enableExecuteCommand)
-                .activityListener(listener);
+                .activityListener(runReports != null
+                        ? runReports.counting(listener, emptyToNull(tenantCode)) : listener);
 
         LlmClient llmClient = resolveLlmClient(llmProvider, llmBaseUrl);
         if (llmClient != null) {
@@ -424,8 +440,8 @@ public class AgentService {
             log.info("Agent run {} — waiting for a person to approve a held call", runId);
         }
 
-        if (vortoxGateway != null) {
-            vortoxGateway.updateRun(runId, result.status().name(), replyOf(result),
+        if (runReports != null) {
+            runReports.ended(runId, result.status().name(), replyOf(result),
                     new VortoxGateway.RunUsage(result.inputTokens(), result.outputTokens(),
                             result.cacheCreationTokens(), cacheWrite1hTokens, result.cacheReadTokens()),
                     emptyToNull(tenantCode));

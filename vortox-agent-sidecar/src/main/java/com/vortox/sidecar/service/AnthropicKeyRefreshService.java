@@ -175,8 +175,10 @@ public class AnthropicKeyRefreshService {
                 log.warn("AnthropicKeyRefreshService: config fetch for tenant={} returned HTTP {}",
                         tenantCode, resp.statusCode());
                 // A refused tenant must not keep whatever it had cached — its access may have been
-                // disabled in Vortox, and continuing on a stale config would ignore that.
-                if (tenantCode != null && !tenantCode.isBlank()) {
+                // disabled in Vortox or its limit reached, and continuing on a stale config would
+                // ignore that. A server error (a proxy answering 502 while Vortox is down) refuses
+                // nothing: the last known agent stays, as when there is no connection at all.
+                if (resp.statusCode() < 500 && tenantCode != null && !tenantCode.isBlank()) {
                     agentConfigByTenant.remove(key(tenantCode));
                 }
                 return;

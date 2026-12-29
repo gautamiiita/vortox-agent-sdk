@@ -27,6 +27,10 @@ sidecar:
   # host application (loopback or a shared private network) and that boundary is the control.
   auth-enabled: ${SIDECAR_AUTH_ENABLED:true}
 
+  # Usage reports Vortox has not taken yet wait here, so they survive a restart. Mount a volume to keep
+  # them when the container is replaced; one folder per sidecar.
+  run-reports-path: ${SIDECAR_RUN_REPORTS_PATH:/app/run-reports}
+
 management:
   endpoints:
     web:

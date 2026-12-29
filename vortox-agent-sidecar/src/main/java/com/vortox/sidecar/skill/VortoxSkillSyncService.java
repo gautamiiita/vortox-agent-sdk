@@ -74,6 +74,24 @@ public class VortoxSkillSyncService {
     /** Tenants synced at least once, so a repeat request doesn't refetch on every message. */
     private final java.util.Set<String> syncedTenants = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** Tenant code ("" for none) → the shared skills its last successful sync delivered. */
+    private final Map<String, java.util.Set<String>> sharedByCaller = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Drops shared skills no caller is given any more. Customers of a pooled key may be given different
+     * ones, so this waits until each caller this process serves has synced once.
+     */
+    private void dropWithdrawn(String tenantCode, java.util.Set<String> shared) {
+        sharedByCaller.put(tenantCode == null ? "" : tenantCode, shared);
+        java.util.Set<String> callers = new java.util.HashSet<>(configuredTenantCodes());
+        callers.addAll(syncedTenants);
+        if (!tenantCodeRequired) callers.add("");
+        if (!sharedByCaller.keySet().containsAll(callers)) return;
+        java.util.Set<String> delivered = new java.util.HashSet<>();
+        sharedByCaller.values().forEach(delivered::addAll);
+        skillRegistry.retainShared(delivered);
+    }
+
     /** Configured warm-up codes, in order, with blanks dropped. */
     private List<String> configuredTenantCodes() {
         if (tenantCodesRaw == null || tenantCodesRaw.isBlank()) return List.of();
@@ -232,6 +250,7 @@ public class VortoxSkillSyncService {
             List<Map<String, Object>> skills = objectMapper.readValue(resp.body(), LIST_MAP);
             int sharedSaved = 0, privateSaved = 0, failed = 0;
             Map<String, String> tenantBodies = new java.util.LinkedHashMap<>();
+            java.util.Set<String> sharedNames = new java.util.HashSet<>();
             Map<String, Map<String, String>> newEnvVars = new java.util.HashMap<>();
 
             for (Map<String, Object> entry : skills) {
@@ -245,6 +264,7 @@ public class VortoxSkillSyncService {
                 boolean shared = !(entry.get("shared") instanceof Boolean b) || b;
 
                 if (shared) {
+                    sharedNames.add(name);
                     try {
                         skillRegistry.saveFromVortox(null, name, content);
                         sharedSaved++;
@@ -279,6 +299,7 @@ public class VortoxSkillSyncService {
             // ones are picked up, without a container restart and without clearing anyone else.
             skillEnvStore.resetTenant(tenantCode, newEnvVars);
             if (tenantCode != null) syncedTenants.add(tenantCode);
+            dropWithdrawn(tenantCode, sharedNames);
 
             log.info("Skill sync [{} tenant={}] complete: {} shared, {} private, {} failed, "
                             + "{} total, {} with env vars",

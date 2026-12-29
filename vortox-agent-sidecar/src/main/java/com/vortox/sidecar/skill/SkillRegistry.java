@@ -452,6 +452,32 @@ public class SkillRegistry {
     }
 
     /**
+     * Drops the shared skills Vortox delivered before and no longer does (rejected, deleted, or taken
+     * off this application's list). They used to stay until the container was replaced, and callable.
+     * A skill put here by hand is not Vortox's to remove.
+     */
+    public void retainShared(Set<String> delivered) {
+        for (String name : Set.copyOf(sharedSkills.keySet())) {
+            if (delivered.contains(name) || !vortoxManaged.contains(provenanceKey(null, name))) continue;
+            sharedSkills.remove(name);
+            vortoxManaged.remove(provenanceKey(null, name));
+            try {
+                // Only what the sync wrote; anything else in that folder is somebody else's.
+                Path dir = skillDirFor(null, name);
+                Files.deleteIfExists(dir.resolve("SKILL.md"));
+                Files.deleteIfExists(dir.resolve(MANAGED_MARKER));
+                try (Stream<Path> rest = Files.list(dir)) {
+                    if (rest.findAny().isPresent()) continue;
+                }
+                Files.delete(dir);
+            } catch (IOException e) {
+                log.warn("Withdrawn skill '{}' is no longer offered, but its files stay: {}", name, e.getMessage());
+            }
+            log.info("Removed skill '{}': Vortox no longer delivers it", name);
+        }
+    }
+
+    /**
      * Replaces one tenant's private tier wholesale, evicting skills the backend no longer returns.
      * Scoped to the given tenant so a sync for one tenant cannot disturb another's — the reason this
      * exists rather than a global reset.

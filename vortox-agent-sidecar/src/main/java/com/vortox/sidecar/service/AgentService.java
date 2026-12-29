@@ -273,6 +273,12 @@ public class AgentService {
         // silently rather than failing.
         java.util.Map<String, Object> agentConfig = anthropicKeyRefreshService != null
                 ? anthropicKeyRefreshService.getAgentConfig(emptyToNull(request.tenantCode())) : null;
+        String refusal = anthropicKeyRefreshService != null
+                ? anthropicKeyRefreshService.refusal(emptyToNull(request.tenantCode())) : null;
+        if (refusal != null) {
+            log.warn("Run {} refused by Vortox: {}", runId, refusal);
+            return Prepared.refused(errorResponse(runId, "Vortox does not allow this assistant to run now: " + refusal));
+        }
 
         String agentProvider = agentConfig != null ? (String) agentConfig.get("provider") : null;
         String llmProvider = firstNonBlank(request.llmProvider(), agentProvider, defaultLlmProvider);
@@ -336,7 +342,8 @@ public class AgentService {
             return Prepared.refused(errorResponse(runId, "No customer code was supplied. This assistant is configured "
                     + "to require one so every run can be attributed to a customer."));
         }
-        if (emptyToNull(tenantCode) == null && vortoxGateway != null) {
+        if (emptyToNull(tenantCode) == null && vortoxGateway != null && agentConfig == null) {
+            // Vortox answered a tenant's own key with its configuration, so that key needs no code.
             // With a pooled SDK key Vortox refuses every untenanted call, so the run will execute but
             // nothing about it is recorded. Worth saying once per run rather than leaving an empty
             // tracking screen as the only clue that the host application isn't sending its tenant.

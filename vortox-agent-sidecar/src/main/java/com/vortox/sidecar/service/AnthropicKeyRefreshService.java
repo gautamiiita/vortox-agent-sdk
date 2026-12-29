@@ -55,6 +55,13 @@ public class AnthropicKeyRefreshService {
     /** Sentinel stored when a tenant genuinely has no linked agent, so absence isn't refetched forever. */
     private static final Map<String, Object> NO_AGENT = Map.of();
 
+    /**
+     * tenantCode → why Vortox refuses this key: access withdrawn, or its daily or monthly limit reached.
+     * Kept for a key with no tenant code too: until 2026-12-29 such a key was never dropped, so a limit
+     * set in Vortox stopped the records of its runs but not the runs.
+     */
+    private final Map<String, String> refusals = new ConcurrentHashMap<>();
+
     private final VortoxGateway gateway;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -138,11 +145,37 @@ public class AnthropicKeyRefreshService {
     public Map<String, Object> getAgentConfig(String tenantCode) {
         String key = key(tenantCode);
         Map<String, Object> cached = agentConfigByTenant.get(key);
-        if (cached == null && tenantCode != null && !tenantCode.isBlank()) {
+        // A refused key is asked again at each use, so it works as soon as the limit is raised.
+        if (cached == null && (tenantCode != null && !tenantCode.isBlank() || refusals.containsKey(key))) {
             refresh(tenantCode);
             cached = agentConfigByTenant.get(key);
         }
         return cached == NO_AGENT ? null : cached;
+    }
+
+    /** Why Vortox refuses runs for this tenant code (or for the key itself, with none), or null. */
+    public String refusal(String tenantCode) {
+        return refusals.get(key(tenantCode));
+    }
+
+    /**
+     * Whether an answer means "you may not", as opposed to an outage or a short pause. The limit of
+     * requests per minute is a pause: this poll counts towards it, and the next minute it is over.
+     */
+    private static boolean isRefusal(int status, String body) {
+        return status == 401 || status == 403
+                || status == 429 && (body == null || !body.contains("Rate limit exceeded"));
+    }
+
+    /** The {@code error} text of a refusal, for the person whose run it stops. */
+    private String reasonOf(HttpResponse<String> resp) {
+        try {
+            Object error = objectMapper.readValue(resp.body(), Map.class).get("error");
+            if (error instanceof String s && !s.isBlank()) return s;
+        } catch (Exception e) {
+            // not JSON: the status has to do
+        }
+        return "HTTP " + resp.statusCode();
     }
 
     @SuppressWarnings("unchecked")
@@ -174,17 +207,20 @@ public class AnthropicKeyRefreshService {
                 }
                 log.warn("AnthropicKeyRefreshService: config fetch for tenant={} returned HTTP {}",
                         tenantCode, resp.statusCode());
-                // A refused tenant must not keep whatever it had cached — its access may have been
+                // A refused key must not keep whatever it had cached — its access may have been
                 // disabled in Vortox or its limit reached, and continuing on a stale config would
                 // ignore that. A server error (a proxy answering 502 while Vortox is down) refuses
                 // nothing: the last known agent stays, as when there is no connection at all.
-                if (resp.statusCode() < 500 && tenantCode != null && !tenantCode.isBlank()) {
+                if (isRefusal(resp.statusCode(), resp.body())) {
                     agentConfigByTenant.remove(key(tenantCode));
+                    // With no SDK key there is nothing to refuse: that sidecar runs on its own.
+                    if (sdkApiKey != null && !sdkApiKey.isBlank()) refusals.put(key(tenantCode), reasonOf(resp));
                 }
                 return;
             }
 
             Map<String, Object> config = objectMapper.readValue(resp.body(), Map.class);
+            refusals.remove(key(tenantCode));
 
             // The platform key is not tenant-scoped; only the untenanted refresh maintains it, so a
             // per-tenant fetch can't clear it as a side effect.

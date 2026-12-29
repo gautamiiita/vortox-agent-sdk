@@ -9,7 +9,7 @@ public record AgentRunRequest(
         String task,
         List<String> skills,       // null or empty = all skills visible to this tenant
         String systemPrompt,       // optional override
-        String model,              // optional, defaults to configured default
+        String model,              // optional, used only when the linked Vortox agent sets no model
         Integer maxIterations,     // optional, defaults to 100
         String apiKey,             // optional, falls back to env var
         String llmProvider,        // optional: "anthropic" (default), or "local" / "openai" / "openai-compatible"

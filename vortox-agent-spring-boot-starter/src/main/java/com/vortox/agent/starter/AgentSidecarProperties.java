@@ -8,7 +8,7 @@ public class AgentSidecarProperties {
     /** Base URL of the vortox-agent-sidecar. Example: http://pkp-agent:7860 */
     private String url;
 
-    /** Default Claude model used when the request doesn't specify one. */
+    /** Model used when neither the linked Vortox agent nor the request names one; Vortox wins. */
     private String defaultModel = "claude-sonnet-4-6";
 
     /** Default maximum ReAct iterations. The sidecar stops after this many loops. */

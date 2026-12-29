@@ -35,7 +35,7 @@ public record AgentChatRequest(
          */
         String lastActionResults,
         String systemPrompt,
-        String model,
+        String model,              // model, provider and URL count only when the linked Vortox agent sets no model
         String llmProvider,        // optional: "anthropic" (default) or "local"
         String llmBaseUrl,         // optional: base URL for local LLM
         String llmApiKey,          // optional: API key/token for the LLM (overrides env default)

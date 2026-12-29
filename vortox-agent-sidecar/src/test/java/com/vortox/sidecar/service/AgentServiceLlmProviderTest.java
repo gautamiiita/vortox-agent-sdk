@@ -32,6 +32,7 @@ import static org.mockito.Mockito.when;
 class AgentServiceLlmProviderTest {
 
     private final List<String> keysSeen = new ArrayList<>();
+    private final List<String> modelsSeen = new ArrayList<>();
     private final List<String> providersResolved = new ArrayList<>();
     private AgentService service;
 
@@ -44,6 +45,7 @@ class AgentServiceLlmProviderTest {
 
         LlmClient llm = (system, messages, tools, apiKey, model) -> {
             keysSeen.add(apiKey);
+            modelsSeen.add(model);
             AnthropicClient.ClaudeResponse r = new AnthropicClient.ClaudeResponse();
             r.setContent(List.of(AnthropicClient.ContentBlock.text("done")));
             r.setStopReason("end_turn");
@@ -177,6 +179,47 @@ class AgentServiceLlmProviderTest {
 
         assertThat(r.status()).isEqualTo("FAILED");
         assertThat(r.result()).contains("ANTHROPIC_API_KEY");
+    }
+
+    private AgentRunResponse runLinked(Map<String, Object> agent, String model, String key, String provider, String url) {
+        AnthropicKeyRefreshService keys = mock(AnthropicKeyRefreshService.class);
+        when(keys.getAgentConfig(any())).thenReturn(agent);
+        ReflectionTestUtils.setField(service, "anthropicKeyRefreshService", keys);
+        return service.run(new AgentRunRequest("hi", null, null, model, 3, key, provider, url), "run-1", ActivityListener.NOOP);
+    }
+
+    @Test
+    @DisplayName("the model set in Vortox wins over the one a request names")
+    void vortoxModelWins() {
+        Map<String, Object> agent = Map.of("agentId", "a1", "provider", "claude", "model", "from-vortox", "apiKey", "agent-key");
+
+        runLinked(agent, "from-request", null, null, null);
+        runLinked(agent, "from-request", "own-key", "anthropic", null);
+
+        assertThat(modelsSeen).containsExactly("from-vortox", "from-vortox");
+        assertThat(keysSeen).as("a person's own key for the same provider still counts").containsExactly("agent-key", "own-key");
+    }
+
+    @Test
+    @DisplayName("a request cannot move Vortox's model, or the agent's key, to another server")
+    void vortoxModelKeepsItsServer() {
+        runLinked(Map.of("agentId", "a1", "provider", "local", "llmBaseUrl", "http://ours", "model", "m1", "apiKey", "agent-key"),
+                "x", "their-key", "local", "http://elsewhere");
+        runLinked(Map.of("agentId", "a1", "provider", "claude", "model", "m2", "apiKey", "agent-key"),
+                null, "their-key", "local", "http://elsewhere");
+
+        assertThat(providersResolved).containsExactly("local@http://ours", "claude@null");
+        assertThat(modelsSeen).containsExactly("m1", "m2");
+        assertThat(keysSeen).containsExactly("agent-key", "agent-key");
+    }
+
+    @Test
+    @DisplayName("a request names the model when the agent has none, or there is no agent")
+    void requestModelWithoutVortoxModel() {
+        runLinked(Map.of("agentId", "a1", "provider", "claude", "apiKey", "k"), "from-request", null, null, null);
+        runLinked(null, "from-request", "k", null, null);
+
+        assertThat(modelsSeen).containsExactly("from-request", "from-request");
     }
 
     @Test

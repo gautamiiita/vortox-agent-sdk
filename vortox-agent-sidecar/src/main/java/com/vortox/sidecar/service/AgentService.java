@@ -281,13 +281,26 @@ public class AgentService {
         }
 
         String agentProvider = agentConfig != null ? (String) agentConfig.get("provider") : null;
-        String llmProvider = firstNonBlank(request.llmProvider(), agentProvider, defaultLlmProvider);
-        String llmBaseUrl = firstNonBlank(request.llmBaseUrl(),
+        String agentModel = agentConfig != null ? (String) agentConfig.get("model") : null;
+        // The model set in Vortox decides, so cost and quality are controlled in one place. Its
+        // provider and address go with it: a request naming another server would otherwise get
+        // Vortox's model name, and the agent's key, sent there.
+        boolean modelFromVortox = isNotBlank(agentModel);
+        String llmProvider = firstNonBlank(modelFromVortox ? null : request.llmProvider(),
+                agentProvider, defaultLlmProvider);
+        String llmBaseUrl = firstNonBlank(modelFromVortox ? null : request.llmBaseUrl(),
                 agentConfig != null ? (String) agentConfig.get("llmBaseUrl") : null,
                 defaultLlmBaseUrl);
-        String model = firstNonBlank(request.model(),
-                agentConfig != null ? (String) agentConfig.get("model") : null,
-                defaultModel);
+        String model = firstNonBlank(agentModel, request.model(), defaultModel);
+        // A key that came with another server is for that server, not for the one used instead.
+        boolean keyForAnotherServer = modelFromVortox && (isNotBlank(request.llmBaseUrl())
+                || (isNotBlank(request.llmProvider())
+                    && isOpenAiCompatible(request.llmProvider()) != isOpenAiCompatible(llmProvider)));
+        String requestKey = keyForAnotherServer ? null : request.apiKey();
+        if (keyForAnotherServer || (modelFromVortox && isNotBlank(request.model()) && !agentModel.equals(request.model()))) {
+            log.info("Run {} asked for another model or provider ({}); using '{}' as set in Vortox",
+                    runId, firstNonBlank(request.model(), request.llmProvider(), "own server"), agentModel);
+        }
         String systemPrompt = resolveSystemPrompt(runId, request, agentConfig);
 
         // Explicit request value wins; otherwise defer to the linked agent's own cap (set from
@@ -312,9 +325,9 @@ public class AgentService {
             String agentKey = agentConfig != null && isOpenAiCompatible(agentProvider)
                     ? (String) agentConfig.get("apiKey") : null;
             // May be blank: a local server (Ollama, LM Studio) often needs no credential.
-            apiKey = firstNonBlank(request.apiKey(), agentKey, defaultLlmApiKey);
+            apiKey = firstNonBlank(requestKey, agentKey, defaultLlmApiKey);
         } else {
-            apiKey = firstNonBlank(request.apiKey(),
+            apiKey = firstNonBlank(requestKey,
                     agentConfig != null ? (String) agentConfig.get("apiKey") : null,
                     resolveApiKey(null));
             if (apiKey == null || apiKey.isBlank()) {

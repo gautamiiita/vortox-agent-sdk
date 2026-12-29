@@ -80,7 +80,7 @@ public final class HostChatContextEnricher implements ChatContextEnricher {
 
         // Discarding a client-supplied model and choosing one for it are different operations, and
         // only the first is a security control. Absent by default so the agent's own configured
-        // model stands; a host imposes one only when it means to.
+        // model stands; the host's own is used only when Vortox sets none.
         payload.remove("model");
         if (isSet(modelOverride)) {
             payload.put("model", modelOverride.trim());
@@ -188,9 +188,8 @@ public final class HostChatContextEnricher implements ChatContextEnricher {
         }
 
         /**
-         * Pins every run from this host to one model, overriding the agent's own configuration.
-         * Leave unset — the normal case — and Vortox decides, which is where the model can be
-         * changed without a redeploy.
+         * The model for runs from this host when the linked Vortox agent sets none. A model set in
+         * Vortox always wins, so it can be changed there without a redeploy.
          */
         public Builder model(String modelOverride) {
             this.modelOverride = modelOverride;

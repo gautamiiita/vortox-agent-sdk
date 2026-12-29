@@ -59,15 +59,14 @@ public final class VortoxChatProxy {
     /**
      * An optional model for this deployment, or null to let the agent's own configuration stand.
      *
-     * <p>Null is the right default and the reason this helper exists. A host that hardcodes a model
-     * silently overrides what Vortox holds for the agent, which is where a model is supposed to be
-     * changed — visible only by comparing two log lines, and impossible to fix without a redeploy.
+     * <p>Null is the right default. The model is meant to be changed on the agent in Vortox, and one
+     * set there always wins; sidecars from before 2026-12-29 let this value override it.
      */
     public static String modelOverride() {
         String model = resolve("agent.model", "AGENT_MODEL");
         if (model != null) {
-            LOG.info("Pinning chat model to '{}' for this deployment — this overrides the model "
-                    + "configured on the agent in Vortox.", model);
+            LOG.info("This deployment names chat model '{}' — used only when the agent in Vortox "
+                    + "has no model of its own.", model);
         }
         return model;
     }

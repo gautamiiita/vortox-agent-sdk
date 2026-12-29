@@ -63,6 +63,14 @@ public class ScriptToolExecutor implements ToolExecutor {
     @Value("${sidecar.workspace.confine:true}")
     private boolean confineToRunWorkspace;
 
+    /** Tools that take an address from the chat may not call internal systems; false switches that off. */
+    @Value("${sidecar.tools.block-internal-addresses:true}")
+    private boolean blockInternalAddresses;
+
+    /** Internal addresses such tools may call all the same: host names, *.suffix, IPs or CIDR ranges. */
+    @Value("${sidecar.tools.allowed-hosts:}")
+    private String allowedInternalHosts;
+
     /** Per-run directories are the agent's scratch space, not durable storage — reaped after this. */
     @Value("${sidecar.workspace.retention-hours:24}")
     private long retentionHours;
@@ -101,6 +109,11 @@ public class ScriptToolExecutor implements ToolExecutor {
             Path runWorkspace = prepareRunWorkspace(tenantId, runId);
             Map<String, Object> effectiveParams = confineParams(params, runWorkspace, toolName);
 
+            AddressGuard guard = blockInternalAddresses && AddressGuard.takesAddress(skill, params)
+                    ? new AddressGuard(allowedInternalHosts) : null;
+            boolean python = "python3".equals(INTERPRETERS.get(languageKey(skill.language())));
+            if (guard != null) guard.check(params, python);
+
             workDir = Files.createTempDirectory("vortox-skill-" + toolName + "-");
 
             // Write the script implementation to a temp file
@@ -135,6 +148,8 @@ public class ScriptToolExecutor implements ToolExecutor {
                 log.debug("Injected {} env var(s) for skill '{}' (tenant={})",
                         envVars.size(), toolName, tenantId);
             }
+
+            if (guard != null && python) guard.protect(pb.environment(), workDir);
 
             Process process = pb.start();
 

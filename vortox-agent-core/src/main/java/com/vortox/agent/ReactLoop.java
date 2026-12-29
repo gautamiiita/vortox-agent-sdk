@@ -495,6 +495,8 @@ public final class ReactLoop {
             + "file_write the first part (a few hundred lines at most) and file_append the rest "
             + "in further calls of similar size.";
 
+    static final String REFUSED_TEXT = "I can't help with that request.";
+
     static final String EMPTY_TURN_TEXT =
             "You ended your turn without writing anything, so the user has seen no answer. Reply now "
             + "in plain text: what you did, what you found, and anything you need from them.";
@@ -858,9 +860,11 @@ public final class ReactLoop {
                         continue;
                     }
                     if (lastAssistantText == null) {
-                        String why = "The model ended its turn without a reply (stop="
-                                + response.getStopReason() + ").";
-                        log.warn("ReactLoop [{}] {}", tag, why);
+                        // A person reads this in the chat, so a refusal is said plainly; the log keeps the reason.
+                        String why = "refusal".equals(response.getStopReason())
+                                ? REFUSED_TEXT
+                                : "The model ended its turn without a reply (stop=" + response.getStopReason() + ").";
+                        log.warn("ReactLoop [{}] no reply (stop={})", tag, response.getStopReason());
                         AgentResult r = AgentResult.error(why, totalIn, totalOut);
                         listener.onComplete(runId, r);
                         return r;

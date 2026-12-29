@@ -100,6 +100,19 @@ class ReactLoopEmptyReplyTest {
     }
 
     @Test
+    @DisplayName("a request the model refuses is told in plain words")
+    void refusalIsPlain() {
+        Scripted client = new Scripted();
+        client.turns.add(turn("refusal"));
+        client.turns.add(turn("refusal"));
+
+        AgentResult r = run(client);
+
+        assertTrue(r.isError(), String.valueOf(r.status()));
+        assertEquals("I can't help with that request.", r.error());
+    }
+
+    @Test
     @DisplayName("the nudge is added as a user message when the conversation does not end on one")
     void nudgeWithoutTrailingUser() {
         List<Map<String, Object>> messages = new ArrayList<>(List.of(

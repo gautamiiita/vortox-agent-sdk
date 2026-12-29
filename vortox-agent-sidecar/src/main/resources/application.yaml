@@ -27,6 +27,14 @@ sidecar:
   # host application (loopback or a shared private network) and that boundary is the control.
   auth-enabled: ${SIDECAR_AUTH_ENABLED:true}
 
+  # Tools that take an address from the chat (http_request) may not call internal systems: private,
+  # loopback and link-local addresses, which include the AWS metadata service. Exceptions are
+  # comma-separated host names, *.suffix, IPs or CIDR ranges, without port or http://. An outgoing
+  # proxy on an internal address has to be listed too.
+  tools:
+    block-internal-addresses: ${SIDECAR_TOOLS_BLOCK_INTERNAL_ADDRESSES:true}
+    allowed-hosts: ${SIDECAR_TOOLS_ALLOWED_HOSTS:}
+
   # Usage reports Vortox has not taken yet wait here, so they survive a restart. Mount a volume to keep
   # them when the container is replaced; one folder per sidecar.
   run-reports-path: ${SIDECAR_RUN_REPORTS_PATH:/app/run-reports}

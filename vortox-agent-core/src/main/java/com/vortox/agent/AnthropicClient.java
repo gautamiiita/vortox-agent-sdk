@@ -235,6 +235,11 @@ public final class AnthropicClient implements LlmClient {
                 log.warn("Model {} refused effort '{}' ({}) — sending requests without it", mdl, effort, r.getError());
                 r = retry(call);
             }
+            if (refused(r, "block_binding", "prefix_mismatch", BETA_BLOCK_BINDING)
+                    && bindsThinking(mdl) && withoutBlockBinding.compareAndSet(false, true)) {
+                log.warn("Model {} refused the thinking-block setting ({}) — sending requests without it", mdl, r.getError());
+                r = retry(call);
+            }
             if (refused(r, "thinking", "signature") && hasThinking(sent)
                     && withoutThinkingReplay.compareAndSet(false, true)) {
                 log.warn("Model {} refused the thinking blocks sent back ({}) — sending none from here on", mdl, r.getError());
@@ -339,7 +344,7 @@ public final class AnthropicClient implements LlmClient {
                         .uri(URI.create(apiUrl))
                         .timeout(Duration.ofSeconds(timeoutSeconds))
                         .POST(HttpRequest.BodyPublishers.ofString(json))
-                        .headers(headers(apiKey, false, tools))
+                        .headers(headers(apiKey, false, tools, model))
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
 
@@ -375,7 +380,7 @@ public final class AnthropicClient implements LlmClient {
                                 .uri(URI.create(apiUrl))
                                 .timeout(Duration.ofSeconds(timeoutSeconds))
                                 .POST(HttpRequest.BodyPublishers.ofString(json))
-                                .headers(headers(apiKey, false, null))
+                                .headers(headers(apiKey, false, null, null))
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
                 if (res.statusCode() != 200) return ClaudeResponse.error(extractApiError(res.body(), res.statusCode()));
@@ -436,7 +441,7 @@ public final class AnthropicClient implements LlmClient {
                         .uri(URI.create(apiUrl))
                         .timeout(Duration.ofSeconds(ceilingSeconds))
                         .POST(HttpRequest.BodyPublishers.ofString(json))
-                        .headers(headers(apiKey, true, tools))
+                        .headers(headers(apiKey, true, tools, model))
                         .build(),
                 handler);
         // A failure before any body arrives (DNS, refused connection) never reaches the subscriber.
@@ -670,7 +675,7 @@ public final class AnthropicClient implements LlmClient {
                         .uri(URI.create(apiUrl))
                         .timeout(Duration.ofSeconds(timeoutSeconds))
                         .POST(HttpRequest.BodyPublishers.ofString(json))
-                        .headers(headers(apiKey, true, tools))
+                        .headers(headers(apiKey, true, tools, model))
                         .build(),
                 HttpResponse.BodyHandlers.ofLines());
 
@@ -757,8 +762,43 @@ public final class AnthropicClient implements LlmClient {
         }
 
         if (effort != null && !withoutEffort.get()) b.put("output_config", Map.of("effort", effort));
+        if (dropsStaleThinking(model)) b.put("thinking", DROP_STALE_THINKING);
         if (stream) b.put("stream", true);
         return b;
+    }
+
+    /**
+     * Models that tie a thinking block to the exact conversation it was written in (Claude 5.5 and
+     * later, Fable and Mythos 5.1 and later). All of them always think, so naming adaptive thinking
+     * changes nothing else.
+     */
+    private static final java.util.regex.Pattern BINDS_THINKING = java.util.regex.Pattern.compile(
+            "claude-(opus-5-[5-9]|sonnet-5-[5-9]|haiku-5-[5-9]|fable-5-[1-9]|mythos-5-[1-9]).*");
+
+    /**
+     * When the prompt, the tools or an earlier message changed since a thinking block was written, drop
+     * that block and answer. Claude Opus 5.6 otherwise refuses the whole request, and the loop does
+     * change them: a resumed run has a newer system prompt, and the prune shortens old tool results.
+     * Without this the refusal was survived by sending no thinking at all for the rest of the run.
+     */
+    static final Map<String, Object> DROP_STALE_THINKING;
+    static {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", "adaptive");
+        m.put("block_binding", Map.of("prefix_mismatch_behavior", "drop_block"));
+        DROP_STALE_THINKING = java.util.Collections.unmodifiableMap(m);
+    }
+    static final String BETA_BLOCK_BINDING = "thinking-binding-controls-2026-08-01";
+
+    /** Set once the endpoint has refused {@link #DROP_STALE_THINKING}: this client stops sending it. */
+    private final java.util.concurrent.atomic.AtomicBoolean withoutBlockBinding = new java.util.concurrent.atomic.AtomicBoolean();
+
+    static boolean bindsThinking(String model) {
+        return model != null && BINDS_THINKING.matcher(model).matches();
+    }
+
+    private boolean dropsStaleThinking(String model) {
+        return bindsThinking(model) && !withoutBlockBinding.get();
     }
 
     /**
@@ -865,21 +905,22 @@ public final class AnthropicClient implements LlmClient {
         return "thinking".equals(type) || "redacted_thinking".equals(type);
     }
 
-    private String[] headers(String apiKey, boolean streaming, List<Map<String, Object>> tools) {
+    private String[] headers(String apiKey, boolean streaming, List<Map<String, Object>> tools, String model) {
         List<String> h = new ArrayList<>(List.of(
                 "content-type", "application/json",
                 "anthropic-version", ANTHROPIC_VERSION));
         if (streaming) { h.add("accept"); h.add("text/event-stream"); }
-        String toolChanges = deferring(tools) ? "," + BETA_TOOL_CHANGES : "";
+        String extraBetas = (deferring(tools) ? "," + BETA_TOOL_CHANGES : "")
+                + (dropsStaleThinking(model) ? "," + BETA_BLOCK_BINDING : "");
         if (isOAuth(apiKey)) {
             h.addAll(List.of(
                     "Authorization",    "Bearer " + apiKey,
-                    "anthropic-beta",   BETA_OAUTH + toolChanges,
+                    "anthropic-beta",   BETA_OAUTH + extraBetas,
                     "user-agent",       "claude-cli/" + CLAUDE_CODE_VER + " (external, cli)",
                     "x-app",            "cli",
                     "anthropic-dangerous-direct-browser-access", "true"));
         } else {
-            h.addAll(List.of("x-api-key", apiKey, "anthropic-beta", BETA_REGULAR + toolChanges));
+            h.addAll(List.of("x-api-key", apiKey, "anthropic-beta", BETA_REGULAR + extraBetas));
         }
         return h.toArray(String[]::new);
     }

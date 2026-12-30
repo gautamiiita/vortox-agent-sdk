@@ -46,6 +46,8 @@ class AnthropicClientThinkingEffortTest {
 
     private HttpServer server;
     private final List<String> requests = new CopyOnWriteArrayList<>();
+    private final List<String> betas = new CopyOnWriteArrayList<>();
+    private volatile boolean refuseBlockBinding;
 
     @AfterEach
     void stop() { if (server != null) server.stop(0); }
@@ -130,6 +132,51 @@ class AnthropicClientThinkingEffortTest {
     }
 
     @Test
+    @DisplayName("Opus 5.6 is told to drop thinking the conversation has outgrown, instead of refusing the request")
+    void staleThinkingIsDroppedByTheApi() throws Exception {
+        String url = serve(false, false);
+
+        assertFalse(client(url).send("sys", hi(), null, "sk-test", "claude-opus-5-6").hasError());
+        assertTrue(requests.get(0).contains("\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}"), requests.get(0));
+        assertTrue(betas.get(0).contains(AnthropicClient.BETA_BLOCK_BINDING), betas.get(0));
+
+        assertFalse(client(url).send("sys", hi(), null, "sk-test", "claude-opus-5").hasError());
+        assertFalse(requests.get(1).contains("block_binding"), "an older model gets the request it always got");
+        assertFalse(betas.get(1).contains(AnthropicClient.BETA_BLOCK_BINDING), betas.get(1));
+    }
+
+    @Test
+    @DisplayName("an endpoint that refuses that setting is asked again without it, and keeps its thinking")
+    void refusedBlockBindingIsLeftOut() throws Exception {
+        refuseBlockBinding = true;
+        String url = serve(false, false);
+        AnthropicClient c = client(url);
+        List<Map<String, Object>> withThinking = List.of(
+                Map.of("role", "user", "content", "task"),
+                Map.of("role", "assistant", "content", List.of(
+                        Map.of("type", "thinking", "thinking", "", "signature", "s"),
+                        Map.of("type", "text", "text", "x"))),
+                Map.of("role", "user", "content", "go on"));
+
+        assertFalse(c.send("sys", withThinking, null, "sk-test", "claude-opus-5-6").hasError());
+        assertFalse(c.send("sys", withThinking, null, "sk-test", "claude-opus-5-6").hasError());
+        assertEquals(3, requests.size(), "refused once, then never sent again");
+        assertFalse(requests.get(2).contains("block_binding"));
+        assertFalse(betas.get(2).contains(AnthropicClient.BETA_BLOCK_BINDING));
+        assertTrue(requests.get(2).contains("\"type\":\"thinking\""), "the thinking itself was not what was refused");
+    }
+
+    @Test
+    @DisplayName("only the models that tie thinking to the conversation get the setting")
+    void whichModelsBindThinking() {
+        for (String m : List.of("claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5"))
+            assertTrue(AnthropicClient.bindsThinking(m), m);
+        for (String m : List.of("claude-opus-5", "claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5", "claude-fable-5"))
+            assertFalse(AnthropicClient.bindsThinking(m), m);
+        assertFalse(AnthropicClient.bindsThinking(null));
+    }
+
+    @Test
     @DisplayName("other refusals are not retried")
     void otherRefusalsAreReturned() {
         AnthropicClient.ClaudeResponse r = AnthropicClient.ClaudeResponse.error("API error: 400 - prompt is too long");
@@ -156,7 +203,10 @@ class AnthropicClientThinkingEffortTest {
             try {
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 requests.add(body);
-                String refusal = refuseEffort && body.contains("output_config")
+                betas.add(String.valueOf(exchange.getRequestHeaders().getFirst("anthropic-beta")));
+                String refusal = refuseBlockBinding && body.contains("block_binding")
+                        ? "thinking.adaptive.block_binding: Extra inputs are not permitted"
+                        : refuseEffort && body.contains("output_config")
                         ? "output_config.effort: Extra inputs are not permitted"
                         : refuseThinking && body.contains("\"type\":\"thinking\"")
                         ? "messages.1.content.0: Invalid `signature` in `thinking` block" : null;

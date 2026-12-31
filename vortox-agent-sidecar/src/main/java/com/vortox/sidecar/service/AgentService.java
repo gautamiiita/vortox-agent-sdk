@@ -271,6 +271,9 @@ public class AgentService {
         // sidecar serves several institutions, and model, system prompt, availableSkills and the
         // agent's own API key all differ per tenant — taking another's would run the wrong agent
         // silently rather than failing.
+        if (anthropicKeyRefreshService != null) {
+            anthropicKeyRefreshService.checkBeforeRun(emptyToNull(request.tenantCode()));
+        }
         java.util.Map<String, Object> agentConfig = anthropicKeyRefreshService != null
                 ? anthropicKeyRefreshService.getAgentConfig(emptyToNull(request.tenantCode())) : null;
         String refusal = anthropicKeyRefreshService != null
@@ -368,7 +371,7 @@ public class AgentService {
             skillSyncService.ensureTenantSynced(tenantCode);
         }
 
-        List<SkillDefinition> activeSkills = skillRegistry.subsetFor(tenantCode, skillNames);
+        List<SkillDefinition> activeSkills = skillRegistry.subsetFor(emptyToNull(tenantCode), skillNames);
         List<java.util.Map<String, Object>> toolDefs = new java.util.ArrayList<>(activeSkills.stream()
                 .map(SkillDefinition::toToolDefinition)
                 .toList());

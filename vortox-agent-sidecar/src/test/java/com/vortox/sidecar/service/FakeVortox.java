@@ -17,6 +17,7 @@ class FakeVortox implements AutoCloseable {
 
     volatile int status = 200;
     volatile String body = "{}";
+    final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
     final List<Call> accepted = new CopyOnWriteArrayList<>();
     private final HttpServer server;
 
@@ -24,6 +25,7 @@ class FakeVortox implements AutoCloseable {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", ex -> {
             byte[] in = ex.getRequestBody().readAllBytes();
+            calls.incrementAndGet();
             int answer = status;
             if (answer == 0) { ex.close(); return; }   // no answer at all
             if (answer < 300 && in.length > 0) {

@@ -75,6 +75,21 @@ public class AnthropicKeyRefreshService {
     @Value("${vortox.tenant-codes:}")
     private String tenantCodesRaw;
 
+    /**
+     * How long an answer from Vortox counts for the runs that follow it. Short: it only spares a burst
+     * of runs a call each, and it is how long a revoked key can still start one.
+     */
+    @Value("${vortox.access-check-ms:2000}")
+    private long accessCheckMs;
+
+    /** With no answer from Vortox, runs go on without asking for this long; the poll keeps trying. */
+    private static final long NO_ANSWER_PAUSE_MS = 30_000;
+    private static final Duration POLL_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration RUN_CHECK_TIMEOUT = Duration.ofSeconds(3);
+
+    /** tenantCode → {@link System#nanoTime} until which a run need not ask Vortox again. */
+    private final Map<String, Long> askAgainAt = new ConcurrentHashMap<>();
+
     /** Set once Vortox has said this key is pooled; untenanted polling then stops. */
     private volatile boolean tenantCodeRequired = false;
 
@@ -153,6 +168,23 @@ public class AnthropicKeyRefreshService {
         return cached == NO_AGENT ? null : cached;
     }
 
+    /**
+     * Asks Vortox, before a run, whether this key may still be used. With the poll alone a revoked key
+     * kept answering for up to a minute, and Vortox took no report of those runs (found 2026-12-31).
+     * An outage stops nothing: the last known agent stays.
+     */
+    public void checkBeforeRun(String tenantCode) {
+        if (sdkApiKey == null || sdkApiKey.isBlank()) return;
+        if (tenantCodeRequired && (tenantCode == null || tenantCode.isBlank())) return;
+        Long until = askAgainAt.get(key(tenantCode));
+        if (until != null && System.nanoTime() - until < 0) return;
+        refresh(tenantCode, RUN_CHECK_TIMEOUT);
+    }
+
+    private void askAgainIn(String tenantCode, long ms) {
+        askAgainAt.put(key(tenantCode), System.nanoTime() + ms * 1_000_000);
+    }
+
     /** Why Vortox refuses runs for this tenant code (or for the key itself, with none), or null. */
     public String refusal(String tenantCode) {
         return refusals.get(key(tenantCode));
@@ -178,8 +210,12 @@ public class AnthropicKeyRefreshService {
         return "HTTP " + resp.statusCode();
     }
 
-    @SuppressWarnings("unchecked")
     private void refresh(String tenantCode) {
+        refresh(tenantCode, POLL_TIMEOUT);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void refresh(String tenantCode, Duration timeout) {
         String url = gateway.getBaseUrl() + "/api/sdk/v1/config";
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder()
@@ -191,10 +227,11 @@ public class AnthropicKeyRefreshService {
             }
             HttpRequest req = builder
                     .GET()
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(timeout)
                     .build();
 
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            askAgainIn(tenantCode, resp.statusCode() >= 500 ? NO_ANSWER_PAUSE_MS : accessCheckMs);
             if (resp.statusCode() >= 400) {
                 if (resp.statusCode() == 403 && resp.body() != null
                         && resp.body().contains("TENANT_CODE_REQUIRED")) {
@@ -254,6 +291,7 @@ public class AnthropicKeyRefreshService {
                 log.info("AnthropicKeyRefreshService: agent config removed for tenant={}", tenantCode);
             }
         } catch (Exception e) {
+            askAgainIn(tenantCode, NO_ANSWER_PAUSE_MS);
             log.warn("AnthropicKeyRefreshService: failed to fetch config for tenant={}: {}",
                     tenantCode, e.getMessage());
         }

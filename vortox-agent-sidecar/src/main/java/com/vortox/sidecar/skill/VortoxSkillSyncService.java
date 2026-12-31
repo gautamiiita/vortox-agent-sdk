@@ -273,13 +273,9 @@ public class VortoxSkillSyncService {
                         failed++;
                         continue;
                     }
-                } else if (tenantCode != null) {
+                } else {
                     tenantBodies.put(name, content);
                     privateSaved++;
-                } else {
-                    // A tenant-private skill arriving on an untenanted sync has nowhere safe to go.
-                    log.warn("Ignoring tenant-private skill '{}' returned by an untenanted sync", name);
-                    continue;
                 }
 
                 @SuppressWarnings("unchecked")
@@ -289,11 +285,10 @@ public class VortoxSkillSyncService {
                 }
             }
 
-            if (tenantCode != null) {
-                // Replaces this tenant's tier only, so skills it lost are evicted while no other
-                // tenant's are touched.
-                skillRegistry.replaceTenantTier(tenantCode, tenantBodies);
-            }
+            // Replaces this tenant's tier only, so skills it lost are evicted while no other tenant's
+            // are touched. Without a code these are the private skills of the company the key belongs
+            // to (Vortox sends no others); they used to be dropped, so such a key ran without them.
+            skillRegistry.replaceTenantTier(tenantCode != null ? tenantCode : SkillRegistry.KEY_TIER, tenantBodies);
 
             // Replace this tenant's env values so revoked secrets stop being injected and rotated
             // ones are picked up, without a container restart and without clearing anyone else.

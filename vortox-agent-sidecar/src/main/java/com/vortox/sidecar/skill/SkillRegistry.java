@@ -44,6 +44,18 @@ public class SkillRegistry {
     static final String TENANTS_DIR = "tenants";
 
     /**
+     * The tier of the SDK key's own company: its private tools, for runs without a customer code. Kept
+     * apart from the shared tier so no customer code resolves to it. {@link #sanitizeSegment} never
+     * yields an {@code @}, so no customer's folder can be this one either.
+     */
+    static final String KEY_TIER = "@key";
+
+    /** The private tier a caller reads: its customer code's, or the key's own when it names none. */
+    private static String tierOf(String tenantId) {
+        return tenantId == null || tenantId.isBlank() ? KEY_TIER : tenantId;
+    }
+
+    /**
      * Marker written beside a SKILL.md that a Vortox sync delivered.
      *
      * <p>Provenance decides whether a skill may be offered as a tool at all under a control plane
@@ -115,7 +127,7 @@ public class SkillRegistry {
 
     /** True when this skill's body came from Vortox and will be overwritten on the next sync. */
     public boolean isVortoxManaged(String tenantId, String name) {
-        return vortoxManaged.contains(provenanceKey(tenantId, name))
+        return vortoxManaged.contains(provenanceKey(tierOf(tenantId), name))
                 || vortoxManaged.contains(provenanceKey(null, name));
     }
 
@@ -248,9 +260,9 @@ public class SkillRegistry {
     // ── Lookup ────────────────────────────────────────────────────────────────
 
     /**
-     * Shared skills only. A caller that has a tenant must pass it — omitting one resolves to the
-     * shared tier rather than to some other tenant's, so a forgotten tenant is a missing-skill bug,
-     * never a cross-tenant leak.
+     * For a caller without a customer code: the key's own company's skills, then shared. A caller that
+     * has a code must pass it — omitting one never resolves to another customer's skills, so a
+     * forgotten code is a missing-skill bug, never a leak between customers.
      */
     public Optional<SkillDefinition> find(String name) {
         return findFor(null, name);
@@ -264,14 +276,12 @@ public class SkillRegistry {
         // Refused before the tier lookup: under a control plane an unmanaged skill is not a tool,
         // whichever tier it happens to sit in.
         if (!isUsable(tenantId, name)) return Optional.empty();
-        if (tenantId != null) {
-            SkillDefinition own = tenantSkills.getOrDefault(tenantId, Map.of()).get(name);
-            if (own != null) return Optional.of(own);
-        }
+        SkillDefinition own = tenantSkills.getOrDefault(tierOf(tenantId), Map.of()).get(name);
+        if (own != null) return Optional.of(own);
         return Optional.ofNullable(sharedSkills.get(name));
     }
 
-    /** Shared skills only — see {@link #find(String)}. */
+    /** Without a customer code — see {@link #find(String)}. */
     public Collection<SkillDefinition> all() {
         return allFor(null);
     }
@@ -279,14 +289,11 @@ public class SkillRegistry {
     /** Everything one tenant can see: its own skills shadowing shared ones of the same name. */
     public Collection<SkillDefinition> allFor(String tenantId) {
         Map<String, SkillDefinition> merged = new LinkedHashMap<>(sharedSkills);
-        if (tenantId != null) {
-            Map<String, SkillDefinition> own = tenantSkills.getOrDefault(tenantId, Map.of());
-            own.forEach((name, def) -> {
-                if (merged.put(name, def) != null) {
-                    log.info("Tenant {} overrides shared skill '{}' with its own definition", tenantId, name);
-                }
-            });
-        }
+        tenantSkills.getOrDefault(tierOf(tenantId), Map.of()).forEach((name, def) -> {
+            if (merged.put(name, def) != null) {
+                log.info("Tenant {} overrides shared skill '{}' with its own definition", tenantId, name);
+            }
+        });
         if (vortoxGoverned()) {
             int before = merged.size();
             merged.keySet().removeIf(name -> !isVortoxManaged(tenantId, name));
@@ -314,12 +321,12 @@ public class SkillRegistry {
     public Collection<String> unusableNames(String tenantId) {
         if (!vortoxGoverned()) return List.of();
         Set<String> names = new LinkedHashSet<>(sharedSkills.keySet());
-        if (tenantId != null) names.addAll(tenantSkills.getOrDefault(tenantId, Map.of()).keySet());
+        names.addAll(tenantSkills.getOrDefault(tierOf(tenantId), Map.of()).keySet());
         names.removeIf(name -> isVortoxManaged(tenantId, name));
         return names;
     }
 
-    /** Shared skills only — see {@link #find(String)}. */
+    /** Without a customer code — see {@link #find(String)}. */
     public List<SkillDefinition> subset(List<String> names) {
         return subsetFor(null, names);
     }
@@ -486,7 +493,7 @@ public class SkillRegistry {
         if (tenantId == null || tenantId.isBlank()) {
             throw new IllegalArgumentException("tenantId is required to replace a tenant tier");
         }
-        Path tenantRoot = Path.of(skillsPath, TENANTS_DIR, sanitizeSegment(tenantId));
+        Path tenantRoot = tierDir(tenantId);
         Set<String> keep = nameToContent.keySet();
 
         // Build the replacement tier off to the side, then publish it with a single put.
@@ -590,7 +597,11 @@ public class SkillRegistry {
     private Path skillDirFor(String tenantId, String name) {
         return tenantId == null
                 ? Path.of(skillsPath, sanitizeSegment(name))
-                : Path.of(skillsPath, TENANTS_DIR, sanitizeSegment(tenantId), sanitizeSegment(name));
+                : tierDir(tenantId).resolve(sanitizeSegment(name));
+    }
+
+    private Path tierDir(String tenantId) {
+        return Path.of(skillsPath, TENANTS_DIR, KEY_TIER.equals(tenantId) ? KEY_TIER : sanitizeSegment(tenantId));
     }
 
     /**

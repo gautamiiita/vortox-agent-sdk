@@ -85,4 +85,43 @@ class VortoxRefusalTest {
         assertThat(r.status()).isEqualTo("FAILED");
         assertThat(r.toString()).contains("Daily request limit exceeded (1/day)");
     }
+
+    private AgentRunResponse run() {
+        AgentService service = new AgentService(new SkillRegistry(), mock(ScriptToolExecutor.class));
+        ReflectionTestUtils.setField(service, "anthropicKeyRefreshService", keys);
+        return service.run(new AgentRunRequest("hi", null, null, "m", 1, "sk-own", null, null, null, null, null));
+    }
+
+    /** It used to answer until the next poll, up to a minute later (found 2026-12-31). */
+    @Test
+    void aRevokedKeyStopsTheNextRunWithoutWaitingForThePoll() {
+        vortox.status = 401;
+        vortox.body = "{\"error\":\"Invalid SDK connection token\"}";
+        AgentRunResponse r = run();
+        assertThat(r.status()).isEqualTo("FAILED");
+        assertThat(r.toString()).contains("Invalid SDK connection token");
+    }
+
+    @Test
+    void runsCloseTogetherShareOneCheck() {
+        ReflectionTestUtils.setField(keys, "accessCheckMs", 60_000L);
+        keys.checkBeforeRun(null);
+        int before = vortox.calls.get();
+        keys.checkBeforeRun(null);
+        keys.checkBeforeRun(null);
+        assertThat(vortox.calls.get()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 502})
+    void duringAnOutageRunsKeepTheAgentAndDoNotAskEachTime(int status) {
+        vortox.status = status;
+        vortox.body = "no json";
+        keys.checkBeforeRun(null);
+        int before = vortox.calls.get();
+        keys.checkBeforeRun(null);
+        assertThat(vortox.calls.get()).isEqualTo(before);
+        assertThat(keys.getAgentConfig()).containsEntry("agentId", "dave");
+        assertThat(keys.refusal(null)).isNull();
+    }
 }

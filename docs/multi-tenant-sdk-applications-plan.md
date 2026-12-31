@@ -319,8 +319,9 @@ the agent-config half is below.
 - **No fallback to another tenant or to the no-tenant bucket.** Borrowing a config would mean the
   wrong model, the wrong system prompt and the wrong agent API key, all silently.
 
-Cache invalidation: `/config` polls every 60s, so flipping `enabled = false` takes up to a minute to
-bite. Either accept that lag or push it like the existing skills-reload webhook.
+Cache invalidation: `/config` polls every 60s, and each run asks again before it starts unless Vortox
+answered in the last two seconds (`vortox.access-check-ms`), so `enabled = false` or a revoked key
+stops the next run. While Vortox does not answer, runs go on with the last known agent.
 
 ### Phase 6 — Per-tenant usage tracking
 
